@@ -1,33 +1,13 @@
 import { NextResponse } from 'next/server'
-
-function checkAdminAuth(request: Request): boolean {
-  const authHeader = request.headers.get('authorization')
-  if (!authHeader) return false
-  const token = authHeader.replace('Bearer ', '').trim()
-  const expectedPassword = process.env.ADMIN_PASSWORD
-  if (!expectedPassword) return false
-  try {
-    const decoded = Buffer.from(token, 'base64').toString('utf-8')
-    return decoded.includes(expectedPassword)
-  } catch {
-    return false
-  }
-}
-
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://epkpjeuqfttwnptxnubt.supabase.co'
-const supabaseAnonKey =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwa3BqZXVxZnR0d25wdHhudWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwOTk2NDIsImV4cCI6MjEwNTY3NTY0Mn0.yT1WLsa057AXEnExxkJWU_s0uZ7XD4Qwx1PM7a9xgT0'
+import { checkAdminAuth } from '@/lib/adminAuth'
+import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
 
 // GET /api/admin/session - get active session ('AM' or 'PM')
-export async function GET(request: Request) {
+export async function GET() {
   try {
-    const res = await fetch(`${supabaseUrl}/rest/v1/app_settings?key=eq.active_session&select=value`, {
-      headers: {
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`
-      }
+    const supabaseConfig = getSupabaseServerConfig()
+    const res = await fetch(`${supabaseConfig.url}/rest/v1/app_settings?key=eq.active_session&select=value`, {
+      headers: buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
     })
 
     if (!res.ok) {
@@ -49,6 +29,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
+  }
+  const supabaseUrl = supabaseConfig.url
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
+
   try {
     const body = await request.json()
     const session = String(body.session || '').toUpperCase().trim()
@@ -59,9 +48,7 @@ export async function POST(request: Request) {
     const res = await fetch(`${supabaseUrl}/rest/v1/app_settings?key=eq.active_session`, {
       method: 'PATCH',
       headers: {
-        'Content-Type': 'application/json',
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`,
+        ...supabaseHeaders,
         Prefer: 'return=representation'
       },
       body: JSON.stringify({
@@ -71,14 +58,9 @@ export async function POST(request: Request) {
     })
 
     if (!res.ok) {
-      // If row did not exist, insert it
       const insRes = await fetch(`${supabaseUrl}/rest/v1/app_settings`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${supabaseAnonKey}`
-        },
+        headers: supabaseHeaders,
         body: JSON.stringify({
           key: 'active_session',
           value: session,

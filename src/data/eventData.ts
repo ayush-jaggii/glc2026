@@ -68,7 +68,6 @@ export const EVENT_DETAILS = {
       { name: "Deepan G", phone: "+91 97900 83446" },
     ],
   },
-  registrationSheetId: "1ZS0-TQlBPyBjTMQqOM11M2Yi2lpbiA6RPd0U_PUEtH0",
   youtubeVideoId: "sGkYVVQqLQQ", // Official GLC Recap Video
 };
 

@@ -1,38 +1,27 @@
 import { NextResponse } from 'next/server'
+import { checkAdminAuth } from '@/lib/adminAuth'
+import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
 import { hashPassword } from '@/lib/volunteerAuth'
-
-function checkAdminAuth(request: Request): boolean {
-  const authHeader = request.headers.get('authorization')
-  if (!authHeader) return false
-  const token = authHeader.replace('Bearer ', '').trim()
-  const expectedPassword = process.env.ADMIN_PASSWORD
-  if (!expectedPassword) return false
-  try {
-    const decoded = Buffer.from(token, 'base64').toString('utf-8')
-    return decoded.includes(expectedPassword)
-  } catch {
-    return false
-  }
-}
-
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://epkpjeuqfttwnptxnubt.supabase.co'
-const supabaseAnonKey =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwa3BqZXVxZnR0d25wdHhudWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwOTk2NDIsImV4cCI6MjEwNTY3NTY0Mn0.yT1WLsa057AXEnExxkJWU_s0uZ7XD4Qwx1PM7a9xgT0'
 
 export async function GET(request: Request) {
   if (!checkAdminAuth(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let supabaseConfig: { url: string; serviceRoleKey: string }
   try {
-    const res = await fetch(`${supabaseUrl}/rest/v1/volunteers?select=*&order=created_at.desc`, {
-      headers: {
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`
-      }
-    })
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
+  }
+  const supabaseUrl = supabaseConfig.url
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
+
+  try {
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/volunteers?select=id,created_at,username,name,gate,is_active,is_logged_in,last_login_at&order=created_at.desc`,
+      { headers: supabaseHeaders }
+    )
 
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch volunteers.' }, { status: 500 })
@@ -40,48 +29,49 @@ export async function GET(request: Request) {
 
     const volunteers = await res.json()
 
-    // Also get scan counts from students table using pagination (both AM and PM sessions)
     const scanCounts: Record<string, number> = {}
     let scanOffset = 0
     while (true) {
       const scanCountRes = await fetch(
         `${supabaseUrl}/rest/v1/students?select=marked_by,marked_by_pm&or=(status.eq.PRESENT,status_pm.eq.PRESENT)&offset=${scanOffset}&limit=1000`,
-        {
-          headers: {
-            apikey: supabaseAnonKey,
-            Authorization: `Bearer ${supabaseAnonKey}`
-          }
-        }
+        { headers: supabaseHeaders }
       )
       if (!scanCountRes.ok) break
       const records = await scanCountRes.json()
       if (!Array.isArray(records) || records.length === 0) break
-      records.forEach((r: any) => {
-        if (r.marked_by) {
-          scanCounts[r.marked_by] = (scanCounts[r.marked_by] || 0) + 1
-        }
-        if (r.marked_by_pm) {
-          scanCounts[r.marked_by_pm] = (scanCounts[r.marked_by_pm] || 0) + 1
-        }
+      records.forEach((r: { marked_by?: string | null; marked_by_pm?: string | null }) => {
+        if (r.marked_by) scanCounts[r.marked_by] = (scanCounts[r.marked_by] || 0) + 1
+        if (r.marked_by_pm) scanCounts[r.marked_by_pm] = (scanCounts[r.marked_by_pm] || 0) + 1
       })
       if (records.length < 1000) break
       scanOffset += 1000
     }
 
-    const sanitized = (volunteers || []).map((v: any) => {
-      const label = `${v.name} (${v.gate || 'Gate 1'})`
-      return {
-        id: v.id,
-        created_at: v.created_at,
-        username: v.username,
-        name: v.name,
-        gate: v.gate,
-        is_active: v.is_active,
-        is_logged_in: v.is_logged_in,
-        last_login_at: v.last_login_at,
-        scansCount: scanCounts[label] || scanCounts[v.name] || 0
+    const sanitized = (Array.isArray(volunteers) ? volunteers : []).map(
+      (v: {
+        id: string
+        created_at: string
+        username: string
+        name: string
+        gate?: string
+        is_active: boolean
+        is_logged_in: boolean
+        last_login_at?: string | null
+      }) => {
+        const label = `${v.name} (${v.gate || 'Gate 1'})`
+        return {
+          id: v.id,
+          created_at: v.created_at,
+          username: v.username,
+          name: v.name,
+          gate: v.gate,
+          is_active: v.is_active,
+          is_logged_in: v.is_logged_in,
+          last_login_at: v.last_login_at,
+          scansCount: scanCounts[label] || scanCounts[v.name] || 0
+        }
       }
-    })
+    )
 
     return NextResponse.json({ success: true, volunteers: sanitized })
   } catch (error) {
@@ -95,6 +85,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
+  }
+  const supabaseUrl = supabaseConfig.url
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey, {
+    Prefer: 'return=representation'
+  })
+
   try {
     const body = await request.json()
     const { username, password, name, gate = 'Gate 1' } = body
@@ -106,22 +107,17 @@ export async function POST(request: Request) {
       )
     }
 
-    const cleanUsername = username.trim().toLowerCase()
-    const passwordHash = hashPassword(password)
+    const cleanUsername = String(username).trim().toLowerCase()
+    const passwordHash = hashPassword(String(password))
 
     const insertRes = await fetch(`${supabaseUrl}/rest/v1/volunteers`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`,
-        Prefer: 'return=representation'
-      },
+      headers: supabaseHeaders,
       body: JSON.stringify({
         username: cleanUsername,
         password_hash: passwordHash,
-        name: name.trim(),
-        gate: gate.trim(),
+        name: String(name).trim(),
+        gate: String(gate).trim(),
         is_active: true,
         is_logged_in: false,
         current_session_token: null
@@ -140,7 +136,20 @@ export async function POST(request: Request) {
     }
 
     const created = await insertRes.json()
-    return NextResponse.json({ success: true, volunteer: created[0] }, { status: 201 })
+    const row = created?.[0]
+    const safeVolunteer = row
+      ? {
+          id: row.id,
+          created_at: row.created_at,
+          username: row.username,
+          name: row.name,
+          gate: row.gate,
+          is_active: row.is_active,
+          is_logged_in: row.is_logged_in
+        }
+      : null
+
+    return NextResponse.json({ success: true, volunteer: safeVolunteer }, { status: 201 })
   } catch (error) {
     console.error('Create volunteer error:', error)
     return NextResponse.json({ error: 'Failed to create volunteer.' }, { status: 500 })
@@ -152,51 +161,67 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
+  }
+  const supabaseUrl = supabaseConfig.url
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey, {
+    Prefer: 'return=representation'
+  })
+
   try {
     const body = await request.json()
     const { id, action, password, gate, name } = body
 
-    if (!id) {
+    if (!id || typeof id !== 'string') {
       return NextResponse.json({ error: 'Volunteer ID is required.' }, { status: 400 })
     }
 
-    let updatePayload: any = {}
+    const updatePayload: Record<string, unknown> = {}
 
     if (action === 'reset_session') {
-      updatePayload = {
-        is_logged_in: false,
-        current_session_token: null
-      }
+      updatePayload.is_logged_in = false
+      updatePayload.current_session_token = null
     } else if (action === 'toggle_active') {
-      const { isActive } = body
-      updatePayload = {
-        is_active: Boolean(isActive),
-        is_logged_in: false,
-        current_session_token: null
-      }
+      updatePayload.is_active = Boolean(body.isActive)
+      updatePayload.is_logged_in = false
+      updatePayload.current_session_token = null
     } else if (action === 'update_profile') {
-      if (gate) updatePayload.gate = gate
-      if (name) updatePayload.name = name
-      if (password) updatePayload.password_hash = hashPassword(password)
+      if (gate) updatePayload.gate = String(gate).trim()
+      if (name) updatePayload.name = String(name).trim()
+      if (password) updatePayload.password_hash = hashPassword(String(password))
     }
 
-    const patchRes = await fetch(`${supabaseUrl}/rest/v1/volunteers?id=eq.${id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`,
-        Prefer: 'return=representation'
-      },
-      body: JSON.stringify(updatePayload)
-    })
+    const patchRes = await fetch(
+      `${supabaseUrl}/rest/v1/volunteers?id=eq.${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        headers: supabaseHeaders,
+        body: JSON.stringify(updatePayload)
+      }
+    )
 
     if (!patchRes.ok) {
       return NextResponse.json({ error: 'Failed to update volunteer.' }, { status: 500 })
     }
 
     const updated = await patchRes.json()
-    return NextResponse.json({ success: true, volunteer: updated[0] })
+    const row = updated?.[0]
+    const safeVolunteer = row
+      ? {
+          id: row.id,
+          username: row.username,
+          name: row.name,
+          gate: row.gate,
+          is_active: row.is_active,
+          is_logged_in: row.is_logged_in
+        }
+      : null
+
+    return NextResponse.json({ success: true, volunteer: safeVolunteer })
   } catch (error) {
     console.error('Update volunteer error:', error)
     return NextResponse.json({ error: 'Failed to update volunteer.' }, { status: 500 })
@@ -208,6 +233,13 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
+  }
+
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id')
@@ -216,13 +248,13 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Volunteer ID is required.' }, { status: 400 })
     }
 
-    const delRes = await fetch(`${supabaseUrl}/rest/v1/volunteers?id=eq.${id}`, {
-      method: 'DELETE',
-      headers: {
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`
+    const delRes = await fetch(
+      `${supabaseConfig.url}/rest/v1/volunteers?id=eq.${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
       }
-    })
+    )
 
     if (!delRes.ok) {
       return NextResponse.json({ error: 'Failed to delete volunteer.' }, { status: 500 })

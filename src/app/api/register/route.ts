@@ -1,268 +1,81 @@
 import { NextResponse } from 'next/server'
-import QRCode from 'qrcode'
 import { allocateAuditoriumSeat, generateRegistrationId, AttendeeCategory } from '@/lib/seatAllocator'
+import { buildSupabaseServerHeaders, getSheetsWebhookConfig, getSupabaseServerConfig } from '@/lib/env'
+import { sanitizeForSpreadsheet, validateRegistrationPayload } from '@/lib/validation'
 
 // In-memory debounce cache to prevent rapid double-clicks from creating duplicate rows
 const recentDelegateSubmissions = new Map<string, number>()
 
-export async function GET(request: Request) {
-  try {
-    const { searchParams } = new URL(request.url)
-    const rollNumber = (searchParams.get('rollNumber') || searchParams.get('roll') || '').trim().toUpperCase()
-
-    if (!rollNumber) {
-      return NextResponse.json({ error: 'Roll number is required.' }, { status: 400 })
-    }
-
-    const supabaseUrl =
-      process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://epkpjeuqfttwnptxnubt.supabase.co'
-    const supabaseAnonKey =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwa3BqZXVxZnR0d25wdHhudWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwOTk2NDIsImV4cCI6MjEwNTY3NTY0Mn0.yT1WLsa057AXEnExxkJWU_s0uZ7XD4Qwx1PM7a9xgT0'
-
-    const res = await fetch(
-      `${supabaseUrl}/rest/v1/students?roll_number=eq.${encodeURIComponent(rollNumber)}&select=id,full_name,email,roll_number,has_downloaded_pass,download_count,first_downloaded_at,last_downloaded_at`,
-      {
-        headers: {
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${supabaseAnonKey}`
-        }
-      }
-    )
-
-    if (!res.ok) {
-      return NextResponse.json({ error: 'Database query failed.' }, { status: 500 })
-    }
-
-    const data = await res.json()
-    if (!Array.isArray(data) || data.length === 0) {
-      return NextResponse.json(
-        { found: false, error: 'Roll number not found, please check roll no or contact Nexora or the CE team' },
-        { status: 404 }
-      )
-    }
-
-    const student = data[0]
-    return NextResponse.json({
-      found: true,
-      student: {
-        name: student.full_name,
-        email: student.email,
-        rollNumber: student.roll_number,
-        hasDownloaded: Boolean(student.has_downloaded_pass),
-        downloadCount: student.download_count || 0
-      }
-    })
-  } catch (error) {
-    console.error('Lookup error:', error)
-    return NextResponse.json({ error: 'Server error during lookup.' }, { status: 500 })
-  }
+export async function GET() {
+  // Security fix (C4): Unauthenticated GET lookup by roll number exposed student PII
+  // (full name, email, download status) and enabled roster enumeration.
+  return NextResponse.json(
+    { error: 'Method not allowed. Please contact the PACE Helpdesk for pass assistance.' },
+    { status: 405 }
+  )
 }
 
 export async function POST(request: Request) {
+  let rawBody: unknown
   try {
-    const body = await request.json()
-    const {
-      registrationType = 'delegate',
-      fullName,
-      email,
-      phone,
-      // Delegate specific
-      organization,
-      designation,
-      passType,
-      trackPreference,
-      // Student specific
-      rollNumber: rawRollNumber,
-      studentId
-    } = body
+    rawBody = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 })
+  }
 
-    const supabaseUrl =
-      process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://epkpjeuqfttwnptxnubt.supabase.co'
-    const supabaseAnonKey =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwa3BqZXVxZnR0d25wdHhudWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwOTk2NDIsImV4cCI6MjEwNTY3NTY0Mn0.yT1WLsa057AXEnExxkJWU_s0uZ7XD4Qwx1PM7a9xgT0'
+  const validation = validateRegistrationPayload(rawBody)
+  if (!validation.ok) {
+    return NextResponse.json({ error: validation.error }, { status: 400 })
+  }
 
-    // ==========================================
-    // 1. STUDENT PASS RETRIEVAL ENGINE (SUPABASE)
-    // ==========================================
-    if (registrationType === 'student') {
-      const rollNumber = (rawRollNumber || studentId || '').trim().toUpperCase()
+  const input = validation.data
 
-      if (!rollNumber) {
-        return NextResponse.json(
-          { error: 'College Roll Number is required to access your pass.' },
-          { status: 400 }
-        )
-      }
+  if (input.registrationType === 'student') {
+    // Security fix (C4): Existing student passes must not be returned to unauthenticated callers
+    // who only supply a guessable roll number.
+    return NextResponse.json(
+      {
+        error:
+          'Student pass retrieval requires identity verification. Please contact the PACE Helpdesk with your university ID card.'
+      },
+      { status: 403 }
+    )
+  }
 
-      // 1. Fetch student from Supabase roster
-      let studentRecord: any = null
-      try {
-        const checkRes = await fetch(
-          `${supabaseUrl}/rest/v1/students?roll_number=eq.${encodeURIComponent(rollNumber)}&select=*`,
-          {
-            headers: {
-              apikey: supabaseAnonKey,
-              Authorization: `Bearer ${supabaseAnonKey}`
-            }
-          }
-        )
-        if (checkRes.ok) {
-          const existing = await checkRes.json()
-          if (Array.isArray(existing) && existing.length > 0) {
-            studentRecord = existing[0]
-          }
-        }
-      } catch (err) {
-        console.warn('Supabase student lookup error:', err)
-      }
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json(
+      { error: 'Registration service is temporarily unavailable.' },
+      { status: 503 }
+    )
+  }
 
-      if (!studentRecord) {
-        return NextResponse.json(
-          {
-            error: 'Roll number not found, please check roll no or contact Nexora or the CE team'
-          },
-          { status: 404 }
-        )
-      }
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
 
-      const nowIso = new Date().toISOString()
-      const firstDownloaded = studentRecord.first_downloaded_at || nowIso
-      const newDownloadCount = (studentRecord.download_count || 0) + 1
-
-      // 2. Mark pass as downloaded upon roll number entry (assume downloaded)
-      try {
-        await fetch(`${supabaseUrl}/rest/v1/rpc/record_pass_download`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: supabaseAnonKey,
-            Authorization: `Bearer ${supabaseAnonKey}`
-          },
-          body: JSON.stringify({
-            p_identifier: studentRecord.roll_number
-          })
-        })
-      } catch (patchErr) {
-        console.warn('Failed to update student download tracking:', patchErr)
-      }
-
-      // 3. Generate QR code for gate verification
-      const verificationUrl = `https://www.tapmiblrglc.in/verify?token=${studentRecord.qr_token}`
-      const qrDataUrl = await QRCode.toDataURL(verificationUrl, {
-        margin: 1,
-        width: 320,
-        color: {
-          dark: '#000000',
-          light: '#ffffff'
-        }
-      })
-
-      // 4. Return official Pass Details (NO program, NO seat displayed)
-      return NextResponse.json({
-        success: true,
-        message: 'Your official GLC 2026 student pass has been retrieved.',
-        registrationId: studentRecord.qr_token,
-        passDetails: {
-          regId: studentRecord.qr_token,
-          name: studentRecord.full_name,
-          category: 'Student Pass',
-          categoryKey: 'student',
-          affiliation: 'TAPMI Bengaluru, MAHE',
-          roleOrProgram: `Roll No: ${studentRecord.roll_number}`,
-          date: 'Saturday, 10 October 2026',
-          time: '09:00 AM IST',
-          venue: 'Dr. Ramdas M. Pai Auditorium',
-          campus: 'MAHE Bengaluru',
-          qrDataUrl,
-          submittedAt: firstDownloaded,
-          hasDownloadedBefore: Boolean(studentRecord.has_downloaded_pass),
-          downloadCount: newDownloadCount
-        }
-      })
-    }
-
-    // ==========================================
-    // 2. DELEGATE REGISTRATION ENGINE
-    // ==========================================
-    if (!fullName || !email) {
-      return NextResponse.json(
-        { error: 'Full Name and Email Address are required for delegate registration.' },
-        { status: 400 }
-      )
-    }
-
-    // Basic email format check
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-    if (!emailRegex.test(email)) {
-      return NextResponse.json(
-        { error: 'Please enter a valid email address.' },
-        { status: 400 }
-      )
-    }
-
-    // ==========================================
-    // 2. DELEGATE REGISTRATION ENGINE
-    // ==========================================
-    if (!organization) {
-      return NextResponse.json(
-        { error: 'Organization / Company name is required for delegate registration.' },
-        { status: 400 }
-      )
-    }
-
+  try {
     const resolvedCategory: AttendeeCategory = 'delegate'
-    const resolvedPassType = 'Delegate Pass'
-    const resolvedAffiliation = organization.trim()
-    const resolvedRoleOrProgram = designation?.trim() || 'Delegate'
-
-    // Allocate Auditorium Seat
     const registrationId = generateRegistrationId(resolvedCategory)
     const seatAllocation = allocateAuditoriumSeat(resolvedCategory, registrationId)
+    const submittedAt = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
 
-    const payload = {
-      // For delegates: omit delegate ID, registration type, pass type, seat, and entry
-      registrationId: '',
-      registrationType: '',
-      category: resolvedCategory,
-      passType: '',
-      fullName: fullName.trim(),
-      email: email.trim().toLowerCase(),
-      phone: phone?.trim() || 'N/A',
-      affiliation: resolvedAffiliation,
-      company: resolvedAffiliation,
-      roleOrProgram: resolvedRoleOrProgram,
-      designation: resolvedRoleOrProgram,
-      trackPreference: trackPreference || 'General Delegate',
-      seatNumber: '',
-      seatZone: '',
-      seatGate: '',
-      fullSeatString: '',
-      submittedAt: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
-      targetSpreadsheetId: '15sqfdMeYUw0s57I-4bGBxOXy_eA1HM4YnXT0pSYM7sk',
-      source: 'GLC 2026 Official Flagship Portal'
-    }
-
-    // 1. Debounce rapid double-clicks (within 15 seconds for exact same email)
-    const normalizedEmail = payload.email
+    // Debounce rapid double-clicks (within 15 seconds for exact same email)
     const now = Date.now()
-    const lastSubmission = recentDelegateSubmissions.get(normalizedEmail)
-
-    if (lastSubmission && (now - lastSubmission) < 15000) {
-      console.log('Debouncing rapid double-click submission for:', normalizedEmail)
+    const lastSubmission = recentDelegateSubmissions.get(input.email)
+    if (lastSubmission && now - lastSubmission < 15000) {
       return NextResponse.json(
         {
           success: true,
-          message: 'Registration confirmed. Your official conference pass has been generated.',
+          message: 'Registration received. Our team will get in touch with you shortly.',
           registrationId,
           passDetails: {
             regId: registrationId,
-            name: payload.fullName,
-            category: payload.passType,
+            name: input.fullName,
+            category: 'Delegate Pass',
             categoryKey: resolvedCategory,
-            affiliation: payload.affiliation,
-            roleOrProgram: payload.roleOrProgram,
+            affiliation: input.organization,
+            roleOrProgram: input.designation,
             seat: seatAllocation.seatNumber,
             zone: seatAllocation.zone,
             fullSeatString: seatAllocation.fullSeatString,
@@ -270,15 +83,14 @@ export async function POST(request: Request) {
             time: '09:00 AM IST',
             venue: 'Dr. Ramdas M. Pai Auditorium',
             campus: 'MAHE Bengaluru',
-            submittedAt: payload.submittedAt
+            submittedAt
           }
         },
         { status: 200 }
       )
     }
-    recentDelegateSubmissions.set(normalizedEmail, now)
+    recentDelegateSubmissions.set(input.email, now)
 
-    // Periodic cleanup of debounce cache
     if (recentDelegateSubmissions.size > 2000) {
       const cutoff = now - 60000
       recentDelegateSubmissions.forEach((timestamp, key) => {
@@ -286,74 +98,87 @@ export async function POST(request: Request) {
       })
     }
 
-    // 2. Persist delegate registration to Supabase database (PostgreSQL)
-    if (resolvedCategory === 'delegate' && supabaseUrl && supabaseAnonKey) {
-      try {
-        await fetch(`${supabaseUrl}/rest/v1/delegates`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: supabaseAnonKey,
-            Authorization: `Bearer ${supabaseAnonKey}`,
-            Prefer: 'return=minimal'
-          },
-          body: JSON.stringify({
-            full_name: payload.fullName,
-            email: payload.email,
-            phone: payload.phone,
-            company: payload.company,
-            designation: payload.designation,
-            track_preference: payload.trackPreference,
-            submitted_at: payload.submittedAt
-          }),
-          signal: AbortSignal.timeout(5000)
-        })
-      } catch (sbErr) {
-        console.warn('Supabase delegate notice:', sbErr)
-      }
+    // 1. Persist delegate registration to Supabase database (service_role only)
+    const sbRes = await fetch(`${supabaseConfig.url}/rest/v1/delegates`, {
+      method: 'POST',
+      headers: {
+        ...supabaseHeaders,
+        Prefer: 'return=minimal'
+      },
+      body: JSON.stringify({
+        full_name: input.fullName,
+        email: input.email,
+        phone: input.phone,
+        company: input.organization,
+        designation: input.designation,
+        track_preference: input.trackPreference,
+        submitted_at: submittedAt
+      }),
+      signal: AbortSignal.timeout(6000)
+    })
+
+    if (!sbRes.ok) {
+      console.error('Supabase delegate insert failed with status:', sbRes.status)
+      return NextResponse.json(
+        { error: 'Unable to save your registration right now. Please try again.' },
+        { status: 503 }
+      )
     }
 
-    // 3. Forward delegate registration to Google Sheets webhook (Single dispatch, NO retry loop)
-    // Eliminates duplicate row creation caused by slow Google Apps Script cold starts
-    const webhookUrl =
-      process.env.GOOGLE_SHEETS_WEBHOOK_URL ||
-      process.env.EXCEL_WEBHOOK_URL ||
-      'https://script.google.com/macros/s/AKfycbyBuLVzg4kTc78RHpJ4jg3OOXUYiDGBd43-xinzy9uelua0kbgT4mR53EHJpbSHu7eD/exec'
-
-    if (resolvedCategory === 'delegate' && webhookUrl) {
+    // 2. Forward sanitized values to Google Sheets webhook (Single dispatch, no hardcoded URL)
+    const webhookConfig = getSheetsWebhookConfig()
+    if (webhookConfig) {
       try {
-        const upstream = await fetch(webhookUrl, {
+        const sheetPayload = {
+          registrationId: '',
+          registrationType: '',
+          category: resolvedCategory,
+          passType: '',
+          fullName: sanitizeForSpreadsheet(input.fullName),
+          email: sanitizeForSpreadsheet(input.email),
+          phone: sanitizeForSpreadsheet(input.phone),
+          affiliation: sanitizeForSpreadsheet(input.organization),
+          company: sanitizeForSpreadsheet(input.organization),
+          roleOrProgram: sanitizeForSpreadsheet(input.designation),
+          designation: sanitizeForSpreadsheet(input.designation),
+          trackPreference: sanitizeForSpreadsheet(input.trackPreference),
+          seatNumber: '',
+          seatZone: '',
+          seatGate: '',
+          fullSeatString: '',
+          submittedAt,
+          source: 'GLC 2026 Official Flagship Portal',
+          ...(webhookConfig.secret ? { webhookSecret: webhookConfig.secret } : {})
+        }
+
+        const upstream = await fetch(webhookConfig.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(sheetPayload),
           redirect: 'follow',
           signal: AbortSignal.timeout(12000)
         })
 
-        if (upstream.ok) {
-          console.log('Successfully recorded delegate to Google Sheet:', payload.fullName)
-        } else {
+        if (!upstream.ok) {
           console.warn(`Google Sheets webhook returned status ${upstream.status}`)
         }
-      } catch (err) {
-        // Notice: Google Apps Script frequently processes requests in the background even if the HTTP
-        // connection times out. We intentionally do NOT retry to prevent duplicate rows.
-        console.warn('Google Sheets webhook notice (single dispatch completed):', err)
+      } catch {
+        console.warn('Google Sheets webhook notice (single dispatch completed)')
       }
     }
 
     return NextResponse.json(
       {
         success: true,
-        message: 'Registration confirmed. Your official conference pass has been generated.',
+        message: 'Registration confirmed. Our team will get in touch with you shortly.',
         registrationId,
         passDetails: {
           regId: registrationId,
-          name: payload.fullName,
-          category: payload.passType,
+          name: input.fullName,
+          category: 'Delegate Pass',
           categoryKey: resolvedCategory,
-          affiliation: payload.affiliation,
-          roleOrProgram: payload.roleOrProgram,
+          affiliation: input.organization,
+          roleOrProgram: input.designation,
           seat: seatAllocation.seatNumber,
           zone: seatAllocation.zone,
           fullSeatString: seatAllocation.fullSeatString,
@@ -361,13 +186,13 @@ export async function POST(request: Request) {
           time: '09:00 AM IST',
           venue: 'Dr. Ramdas M. Pai Auditorium',
           campus: 'MAHE Bengaluru',
-          submittedAt: payload.submittedAt
+          submittedAt
         }
       },
       { status: 200 }
     )
-  } catch (error) {
-    console.error('Registration processing error:', error)
+  } catch {
+    console.error('Registration processing error')
     return NextResponse.json(
       { error: 'An unexpected system error occurred while processing registration. Please try again.' },
       { status: 500 }

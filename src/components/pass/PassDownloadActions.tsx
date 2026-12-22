@@ -50,7 +50,7 @@ export default function PassDownloadActions({
     const rawCanvas = await html2canvas(element, {
       scale,
       useCORS: true,
-      allowTaint: true,
+      allowTaint: false,
       backgroundColor: null, // Transparent canvas background
       logging: false,
       onclone: (clonedDoc, clonedEl) => {
@@ -119,16 +119,14 @@ export default function PassDownloadActions({
               if (mCtx) {
                 mCtx.font = `600 ${fontSize}px ${fontFamily}`
                 if ('letterSpacing' in mCtx) {
-                  // @ts-ignore
-                  mCtx.letterSpacing = '0.05em'
+                  ;(mCtx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.05em'
                 }
                 const progWidth = mCtx.measureText(progRoll).width
                 const dotWidth = mCtx.measureText('·').width
 
                 mCtx.font = `bold ${pillFontSize}px ${fontFamily}`
                 if ('letterSpacing' in mCtx) {
-                  // @ts-ignore
-                  mCtx.letterSpacing = '0.06em'
+                  ;(mCtx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.06em'
                 }
                 const pillPadX = Math.round(10 * refScale)
                 const seatMetrics = mCtx.measureText(seatText)
@@ -153,8 +151,7 @@ export default function PassDownloadActions({
                   // 1. Draw Program & Roll number
                   uCtx.font = `600 ${fontSize}px ${fontFamily}`
                   if ('letterSpacing' in uCtx) {
-                    // @ts-ignore
-                    uCtx.letterSpacing = '0.05em'
+                    ;(uCtx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.05em'
                   }
                   uCtx.textAlign = 'left'
                   uCtx.textBaseline = 'middle'
@@ -198,8 +195,7 @@ export default function PassDownloadActions({
                   // 4. Draw Seat Text centered inside the pill
                   uCtx.font = `bold ${pillFontSize}px ${fontFamily}`
                   if ('letterSpacing' in uCtx) {
-                    // @ts-ignore
-                    uCtx.letterSpacing = '0.06em'
+                    ;(uCtx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.06em'
                   }
                   uCtx.fillStyle = '#FFFFFF'
                   uCtx.textAlign = 'center'

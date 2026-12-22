@@ -1,21 +1,22 @@
 export type AttendeeCategory = 'student' | 'delegate' | 'executive' | 'corporate' | 'academic'
 
 export interface SeatAllocation {
-  seatNumber: string          // e.g. "Row B-14"
-  zone: string                // e.g. "Executive Stalls"
-  row: string                 // e.g. "Row B"
-  seatIndex: string           // e.g. "Seat 14"
-  gate?: string               // Optional gate reference
-  fullSeatString: string      // e.g. "Delegate Stalls · Row B-14"
+  seatNumber: string
+  zone: string
+  row: string
+  seatIndex: string
+  gate?: string
+  fullSeatString: string
 }
 
-/**
- * Deterministically generates an auditorium seat number based on category and reference hash
- * for Dr. Ramdas M. Pai Auditorium, MAHE Bengaluru.
- */
+function secureRandomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount)
+  globalThis.crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+}
+
 export function allocateAuditoriumSeat(category: AttendeeCategory, seed?: string): SeatAllocation {
-  // Use pseudo-hash for repeatable or dynamic distribution
-  const hashSeed = seed || Math.random().toString(36).substring(2, 9)
+  const hashSeed = seed || secureRandomHex(6)
   let numericHash = 0
   for (let i = 0; i < hashSeed.length; i++) {
     numericHash = (numericHash * 31 + hashSeed.charCodeAt(i)) & 0xffffffff
@@ -57,9 +58,6 @@ export function allocateAuditoriumSeat(category: AttendeeCategory, seed?: string
   }
 }
 
-/**
- * Generates an official reference ID
- */
 export function generateRegistrationId(category: AttendeeCategory): string {
   const prefixMap: Record<AttendeeCategory, string> = {
     student: 'GLC26-STU',
@@ -69,6 +67,5 @@ export function generateRegistrationId(category: AttendeeCategory): string {
     academic: 'GLC26-DEL'
   }
   const prefix = prefixMap[category] || 'GLC26-DEL'
-  const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase()
-  return `${prefix}-${randomSuffix}`
+  return `${prefix}-${secureRandomHex(10)}`
 }

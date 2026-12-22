@@ -19,17 +19,17 @@ export default function VideoShowcase() {
       if (isMuted) {
         iframeRef.current.contentWindow.postMessage(
           JSON.stringify({ event: 'command', func: 'unMute', args: '' }),
-          '*'
+          'https://www.youtube-nocookie.com'
         )
         iframeRef.current.contentWindow.postMessage(
           JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }),
-          '*'
+          'https://www.youtube-nocookie.com'
         )
         setIsMuted(false)
       } else {
         iframeRef.current.contentWindow.postMessage(
           JSON.stringify({ event: 'command', func: 'mute', args: '' }),
-          '*'
+          'https://www.youtube-nocookie.com'
         )
         setIsMuted(true)
       }

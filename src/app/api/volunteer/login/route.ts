@@ -1,33 +1,39 @@
 import { NextResponse } from 'next/server'
+import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
+import { readTrimmedString } from '@/lib/validation'
 import { verifyPassword, generateSessionToken } from '@/lib/volunteerAuth'
 
 export async function POST(request: Request) {
+  let rawBody: unknown
   try {
-    const body = await request.json()
-    const { username, password } = body
+    rawBody = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 })
+  }
 
-    if (!username || !password) {
-      return NextResponse.json(
-        { error: 'Username and Password are required.' },
-        { status: 400 }
-      )
-    }
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 })
+  }
 
-    const supabaseUrl =
-      process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://epkpjeuqfttwnptxnubt.supabase.co'
-    const supabaseAnonKey =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwa3BqZXVxZnR0d25wdHhudWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwOTk2NDIsImV4cCI6MjEwNTY3NTY0Mn0.yT1WLsa057AXEnExxkJWU_s0uZ7XD4Qwx1PM7a9xgT0'
+  const record = rawBody as Record<string, unknown>
+  const userRes = readTrimmedString(record.username, 'Username', { required: true, min: 1, max: 80 })
+  if (!userRes.ok) return NextResponse.json({ error: userRes.error }, { status: 400 })
 
-    // Fetch volunteer by username
+  const passRes = readTrimmedString(record.password, 'Password', { required: true, min: 1, max: 256 })
+  if (!passRes.ok) return NextResponse.json({ error: passRes.error }, { status: 400 })
+
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Authentication service unavailable.' }, { status: 503 })
+  }
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
+
+  try {
     const res = await fetch(
-      `${supabaseUrl}/rest/v1/volunteers?username=eq.${encodeURIComponent(username.trim().toLowerCase())}&select=*`,
-      {
-        headers: {
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${supabaseAnonKey}`
-        }
-      }
+      `${supabaseConfig.url}/rest/v1/volunteers?username=eq.${encodeURIComponent(userRes.data.toLowerCase())}&select=id,username,name,gate,password_hash,is_active,is_logged_in,current_session_token`,
+      { headers: supabaseHeaders }
     )
 
     if (!res.ok) {
@@ -51,16 +57,13 @@ export async function POST(request: Request) {
       )
     }
 
-    // Verify password hash
-    const isValid = verifyPassword(password, volunteer.password_hash)
-    if (!isValid) {
+    if (!verifyPassword(passRes.data, volunteer.password_hash)) {
       return NextResponse.json(
         { error: 'Invalid volunteer username or password.' },
         { status: 401 }
       )
     }
 
-    // Single-device check: Is this volunteer already active on another device?
     if (volunteer.is_logged_in && volunteer.current_session_token) {
       return NextResponse.json(
         {
@@ -72,22 +75,20 @@ export async function POST(request: Request) {
       )
     }
 
-    // Generate new unique session token and lock this device
     const sessionToken = generateSessionToken()
 
-    const updateRes = await fetch(`${supabaseUrl}/rest/v1/volunteers?id=eq.${volunteer.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: supabaseAnonKey,
-        Authorization: `Bearer ${supabaseAnonKey}`
-      },
-      body: JSON.stringify({
-        is_logged_in: true,
-        current_session_token: sessionToken,
-        last_login_at: new Date().toISOString()
-      })
-    })
+    const updateRes = await fetch(
+      `${supabaseConfig.url}/rest/v1/volunteers?id=eq.${encodeURIComponent(volunteer.id)}`,
+      {
+        method: 'PATCH',
+        headers: supabaseHeaders,
+        body: JSON.stringify({
+          is_logged_in: true,
+          current_session_token: sessionToken,
+          last_login_at: new Date().toISOString()
+        })
+      }
+    )
 
     if (!updateRes.ok) {
       return NextResponse.json({ error: 'Failed to initialize session.' }, { status: 500 })

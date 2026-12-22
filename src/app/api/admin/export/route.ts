@@ -1,30 +1,24 @@
 import { NextResponse } from 'next/server'
-
-function checkAdminAuth(token: string | null): boolean {
-  if (!token) return false
-  const expectedPassword = process.env.ADMIN_PASSWORD
-  if (!expectedPassword) return false
-  try {
-    const decoded = Buffer.from(token, 'base64').toString('utf-8')
-    return decoded.includes(expectedPassword)
-  } catch {
-    return false
-  }
-}
-
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://epkpjeuqfttwnptxnubt.supabase.co'
-const supabaseAnonKey =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwa3BqZXVxZnR0d25wdHhudWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwOTk2NDIsImV4cCI6MjEwNTY3NTY0Mn0.yT1WLsa057AXEnExxkJWU_s0uZ7XD4Qwx1PM7a9xgT0'
+import { verifyAdminToken } from '@/lib/adminAuth'
+import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
+import { sanitizeForSpreadsheet } from '@/lib/validation'
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
   const token = searchParams.get('token')
 
-  if (!checkAdminAuth(token)) {
+  if (!verifyAdminToken(token)) {
     return new NextResponse('Unauthorized access.', { status: 401 })
   }
+
+  let supabaseConfig: { url: string; serviceRoleKey: string }
+  try {
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return new NextResponse('Database service unavailable.', { status: 503 })
+  }
+  const supabaseUrl = supabaseConfig.url
+  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
 
   try {
     // Fetch all students using pagination to overcome PostgREST 1000 row ceiling
@@ -36,10 +30,7 @@ export async function GET(request: Request) {
       const res = await fetch(
         `${supabaseUrl}/rest/v1/students?select=roll_number,full_name,email,qr_token,status,marked_at,status_pm,marked_at_pm&order=roll_number.asc&offset=${offset}&limit=${pageSize}`,
         {
-          headers: {
-            apikey: supabaseAnonKey,
-            Authorization: `Bearer ${supabaseAnonKey}`
-          }
+          headers: supabaseHeaders
         }
       )
 
@@ -118,9 +109,9 @@ export async function GET(request: Request) {
       'Overall Attendance'
     ]
 
-    const escape = (val: any) => {
+    const escape = (val: unknown) => {
       if (val === null || val === undefined) return ''
-      const str = String(val)
+      const str = sanitizeForSpreadsheet(String(val))
       if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
         return `"${str.replace(/"/g, '""')}"`
       }
