@@ -48,7 +48,7 @@ export function readTrimmedString(
  */
 export function sanitizeForSpreadsheet(value: string): string {
   if (!value) return ''
-  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  return /^[=+\-@|\t\r]/.test(value.trimStart()) ? `'${value}` : value
 }
 
 export interface ValidatedRegistrationInput {

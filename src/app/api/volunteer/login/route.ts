@@ -50,17 +50,17 @@ export async function POST(request: Request) {
 
     const volunteer = volunteers[0]
 
+    if (!(await verifyPassword(passRes.data, volunteer.password_hash))) {
+      return NextResponse.json(
+        { error: 'Invalid volunteer username or password.' },
+        { status: 401 }
+      )
+    }
+
     if (!volunteer.is_active) {
       return NextResponse.json(
         { error: 'This volunteer account is deactivated. Contact an administrator.' },
         { status: 403 }
-      )
-    }
-
-    if (!verifyPassword(passRes.data, volunteer.password_hash)) {
-      return NextResponse.json(
-        { error: 'Invalid volunteer username or password.' },
-        { status: 401 }
       )
     }
 
@@ -77,11 +77,15 @@ export async function POST(request: Request) {
 
     const sessionToken = generateSessionToken()
 
+    // Atomic conditional PATCH prevents concurrent logins from bypassing single-device lock
     const updateRes = await fetch(
-      `${supabaseConfig.url}/rest/v1/volunteers?id=eq.${encodeURIComponent(volunteer.id)}`,
+      `${supabaseConfig.url}/rest/v1/volunteers?id=eq.${encodeURIComponent(volunteer.id)}&is_logged_in=eq.false`,
       {
         method: 'PATCH',
-        headers: supabaseHeaders,
+        headers: {
+          ...supabaseHeaders,
+          Prefer: 'return=representation'
+        },
         body: JSON.stringify({
           is_logged_in: true,
           current_session_token: sessionToken,
@@ -92,6 +96,18 @@ export async function POST(request: Request) {
 
     if (!updateRes.ok) {
       return NextResponse.json({ error: 'Failed to initialize session.' }, { status: 500 })
+    }
+
+    const updatedRows = await updateRes.json()
+    if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            'This volunteer ID is already active on another phone. Please log out from the previous device first, or ask an administrator to reset your session.',
+          code: 'DEVICE_CONFLICT'
+        },
+        { status: 409 }
+      )
     }
 
     return NextResponse.json({

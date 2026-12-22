@@ -185,7 +185,6 @@ export default function VolunteerScannerPage() {
     localStorage.removeItem('glc_volunteer_session')
     localStorage.removeItem('glc_volunteer_name')
     localStorage.removeItem('glc_volunteer_gate')
-    localStorage.removeItem('glc_volunteer_pin')
 
     setSessionToken(null)
     setIsAuthenticated(false)

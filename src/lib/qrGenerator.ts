@@ -21,7 +21,7 @@ export async function generateQrDataUrl(payload: PassQrPayload | string): Promis
     typeof payload === 'string'
       ? payload
       : payload.checkInUrl ||
-        `https://www.tapmiblrglc.in/verify?token=${payload.regId}`
+        `https://www.tapmiblrglc.in/verify?token=${encodeURIComponent(payload.regId)}`
 
   try {
     const dataUrl = await QRCode.toDataURL(content, {

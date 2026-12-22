@@ -1,13 +1,10 @@
 import { NextResponse } from 'next/server'
-import { verifyAdminToken } from '@/lib/adminAuth'
+import { checkAdminAuth } from '@/lib/adminAuth'
 import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
 import { sanitizeForSpreadsheet } from '@/lib/validation'
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url)
-  const token = searchParams.get('token')
-
-  if (!verifyAdminToken(token)) {
+  if (!checkAdminAuth(request)) {
     return new NextResponse('Unauthorized access.', { status: 401 })
   }
 

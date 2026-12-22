@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server'
 import { checkAdminAuth } from '@/lib/adminAuth'
 import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
+import { readTrimmedString } from '@/lib/validation'
 import { hashPassword } from '@/lib/volunteerAuth'
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/
+const ALLOWED_ACTIONS = new Set(['reset_session', 'toggle_active', 'update_profile'])
 
 export async function GET(request: Request) {
   if (!checkAdminAuth(request)) {
@@ -85,39 +90,62 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let rawBody: unknown
+  try {
+    rawBody = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 })
+  }
+
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 })
+  }
+
+  const body = rawBody as Record<string, unknown>
+  const userRes = readTrimmedString(body.username, 'Username', { required: true, min: 3, max: 40 })
+  if (!userRes.ok) return NextResponse.json({ error: userRes.error }, { status: 400 })
+  const cleanUsername = userRes.data.toLowerCase()
+  if (!USERNAME_REGEX.test(cleanUsername)) {
+    return NextResponse.json(
+      { error: 'Username must be 3–40 characters (letters, numbers, dot, underscore, hyphen).' },
+      { status: 400 }
+    )
+  }
+
+  const nameRes = readTrimmedString(body.name, 'Volunteer Name', { required: true, min: 2, max: 80 })
+  if (!nameRes.ok) return NextResponse.json({ error: nameRes.error }, { status: 400 })
+
+  const gateRes = readTrimmedString(body.gate ?? 'Gate 1', 'Gate', { required: true, min: 2, max: 40 })
+  if (!gateRes.ok) return NextResponse.json({ error: gateRes.error }, { status: 400 })
+
+  if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 256) {
+    return NextResponse.json(
+      { error: 'Password must be between 8 and 256 characters.' },
+      { status: 400 }
+    )
+  }
+
   let supabaseConfig: { url: string; serviceRoleKey: string }
   try {
     supabaseConfig = getSupabaseServerConfig()
   } catch {
     return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
   }
-  const supabaseUrl = supabaseConfig.url
   const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey, {
     Prefer: 'return=representation'
   })
 
   try {
-    const body = await request.json()
-    const { username, password, name, gate = 'Gate 1' } = body
+    const passwordHash = await hashPassword(body.password)
 
-    if (!username || !password || !name) {
-      return NextResponse.json(
-        { error: 'Username, password, and volunteer name are required.' },
-        { status: 400 }
-      )
-    }
-
-    const cleanUsername = String(username).trim().toLowerCase()
-    const passwordHash = hashPassword(String(password))
-
-    const insertRes = await fetch(`${supabaseUrl}/rest/v1/volunteers`, {
+    const insertRes = await fetch(`${supabaseConfig.url}/rest/v1/volunteers`, {
       method: 'POST',
       headers: supabaseHeaders,
       body: JSON.stringify({
         username: cleanUsername,
         password_hash: passwordHash,
-        name: String(name).trim(),
-        gate: String(gate).trim(),
+        name: nameRes.data,
+        gate: gateRes.data,
         is_active: true,
         is_logged_in: false,
         current_session_token: null
@@ -161,45 +189,84 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let rawBody: unknown
+  try {
+    rawBody = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 })
+  }
+
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 })
+  }
+
+  const body = rawBody as Record<string, unknown>
+  const { id, action } = body
+
+  if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
+    return NextResponse.json({ error: 'A valid Volunteer UUID is required.' }, { status: 400 })
+  }
+
+  if (typeof action !== 'string' || !ALLOWED_ACTIONS.has(action)) {
+    return NextResponse.json({ error: 'Invalid action.' }, { status: 400 })
+  }
+
+  const updatePayload: Record<string, unknown> = {}
+
+  if (action === 'reset_session') {
+    updatePayload.is_logged_in = false
+    updatePayload.current_session_token = null
+  } else if (action === 'toggle_active') {
+    if (typeof body.isActive !== 'boolean') {
+      return NextResponse.json({ error: 'isActive must be a boolean.' }, { status: 400 })
+    }
+    updatePayload.is_active = body.isActive
+    updatePayload.is_logged_in = false
+    updatePayload.current_session_token = null
+  } else if (action === 'update_profile') {
+    if (body.gate !== undefined) {
+      const gateRes = readTrimmedString(body.gate, 'Gate', { required: true, min: 2, max: 40 })
+      if (!gateRes.ok) return NextResponse.json({ error: gateRes.error }, { status: 400 })
+      updatePayload.gate = gateRes.data
+    }
+    if (body.name !== undefined) {
+      const nameRes = readTrimmedString(body.name, 'Volunteer Name', { required: true, min: 2, max: 80 })
+      if (!nameRes.ok) return NextResponse.json({ error: nameRes.error }, { status: 400 })
+      updatePayload.name = nameRes.data
+    }
+    if (body.password !== undefined && body.password !== '') {
+      if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 256) {
+        return NextResponse.json(
+          { error: 'Password must be between 8 and 256 characters.' },
+          { status: 400 }
+        )
+      }
+      updatePayload.password_hash = await hashPassword(body.password)
+      // Invalidate any active session whenever a volunteer's password changes
+      updatePayload.is_logged_in = false
+      updatePayload.current_session_token = null
+    }
+
+    if (Object.keys(updatePayload).length === 0) {
+      return NextResponse.json({ error: 'No fields provided to update.' }, { status: 400 })
+    }
+  }
+
   let supabaseConfig: { url: string; serviceRoleKey: string }
   try {
     supabaseConfig = getSupabaseServerConfig()
   } catch {
     return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
   }
-  const supabaseUrl = supabaseConfig.url
-  const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey, {
-    Prefer: 'return=representation'
-  })
 
   try {
-    const body = await request.json()
-    const { id, action, password, gate, name } = body
-
-    if (!id || typeof id !== 'string') {
-      return NextResponse.json({ error: 'Volunteer ID is required.' }, { status: 400 })
-    }
-
-    const updatePayload: Record<string, unknown> = {}
-
-    if (action === 'reset_session') {
-      updatePayload.is_logged_in = false
-      updatePayload.current_session_token = null
-    } else if (action === 'toggle_active') {
-      updatePayload.is_active = Boolean(body.isActive)
-      updatePayload.is_logged_in = false
-      updatePayload.current_session_token = null
-    } else if (action === 'update_profile') {
-      if (gate) updatePayload.gate = String(gate).trim()
-      if (name) updatePayload.name = String(name).trim()
-      if (password) updatePayload.password_hash = hashPassword(String(password))
-    }
-
     const patchRes = await fetch(
-      `${supabaseUrl}/rest/v1/volunteers?id=eq.${encodeURIComponent(id)}`,
+      `${supabaseConfig.url}/rest/v1/volunteers?id=eq.${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
-        headers: supabaseHeaders,
+        headers: buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey, {
+          Prefer: 'return=representation'
+        }),
         body: JSON.stringify(updatePayload)
       }
     )
@@ -233,6 +300,13 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  const { searchParams } = new URL(request.url)
+  const id = searchParams.get('id')
+
+  if (!id || !UUID_REGEX.test(id)) {
+    return NextResponse.json({ error: 'A valid Volunteer UUID is required.' }, { status: 400 })
+  }
+
   let supabaseConfig: { url: string; serviceRoleKey: string }
   try {
     supabaseConfig = getSupabaseServerConfig()
@@ -241,13 +315,6 @@ export async function DELETE(request: Request) {
   }
 
   try {
-    const { searchParams } = new URL(request.url)
-    const id = searchParams.get('id')
-
-    if (!id) {
-      return NextResponse.json({ error: 'Volunteer ID is required.' }, { status: 400 })
-    }
-
     const delRes = await fetch(
       `${supabaseConfig.url}/rest/v1/volunteers?id=eq.${encodeURIComponent(id)}`,
       {

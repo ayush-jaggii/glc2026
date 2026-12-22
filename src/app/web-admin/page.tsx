@@ -470,9 +470,28 @@ export default function AdminDashboardPage() {
     fetchStudents()
   }
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (!adminToken) return
-    window.open(`/api/admin/export?token=${encodeURIComponent(adminToken)}`, '_blank')
+    try {
+      const res = await fetch('/api/admin/export', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      })
+      if (!res.ok) {
+        alert('Failed to export CSV. Please sign in again.')
+        return
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `GLC_2026_Final_Attendance_Report_${new Date().toISOString().slice(0, 10)}.csv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      alert('Network error while exporting CSV.')
+    }
   }
 
   const formatDateTime = (isoStr: string | null) => {

@@ -1,15 +1,24 @@
 import crypto from 'node:crypto'
+import { promisify } from 'node:util'
+
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number,
+  options: crypto.ScryptOptions
+) => Promise<Buffer>
 
 const SCRYPT_KEY_LENGTH = 64
+const SCRYPT_OPTIONS: crypto.ScryptOptions = { N: 16384, r: 8, p: 1 }
 
 /**
- * Hashes new/updated volunteer passwords using per-user salted scrypt.
+ * Hashes new/updated volunteer passwords using per-user salted async scrypt.
  * Format: scrypt$<hex-salt>$<hex-derived-key>
  */
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex')
-  const derived = crypto.scryptSync(password.trim(), salt, SCRYPT_KEY_LENGTH).toString('hex')
-  return `scrypt$${salt}$${derived}`
+  const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTIONS)
+  return `scrypt$${salt}$${derived.toString('hex')}`
 }
 
 /**
@@ -17,7 +26,7 @@ export function hashPassword(password: string): string {
  *  - Modern per-user salted scrypt hash (`scrypt$<salt>$<hash>`)
  *  - Legacy HMAC-SHA256 hash (only if VOLUNTEER_AUTH_SALT env var is set)
  */
-export function verifyPassword(password: string, storedHash: string): boolean {
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
   try {
     if (!storedHash || typeof storedHash !== 'string') return false
 
@@ -27,7 +36,7 @@ export function verifyPassword(password: string, storedHash: string): boolean {
       const [, salt, expectedHex] = parts
       if (!salt || !expectedHex) return false
 
-      const derived = crypto.scryptSync(password.trim(), salt, SCRYPT_KEY_LENGTH)
+      const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTIONS)
       const expected = Buffer.from(expectedHex, 'hex')
       if (derived.length !== expected.length) return false
       return crypto.timingSafeEqual(derived, expected)
@@ -39,7 +48,7 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 
     const legacyHash = crypto
       .createHmac('sha256', legacySalt)
-      .update(password.trim())
+      .update(password)
       .digest('hex')
 
     const a = Buffer.from(legacyHash, 'utf8')

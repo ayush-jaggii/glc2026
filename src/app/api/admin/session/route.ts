@@ -4,22 +4,30 @@ import { buildSupabaseServerHeaders, getSupabaseServerConfig } from '@/lib/env'
 
 // GET /api/admin/session - get active session ('AM' or 'PM')
 export async function GET() {
+  let supabaseConfig: { url: string; serviceRoleKey: string }
   try {
-    const supabaseConfig = getSupabaseServerConfig()
-    const res = await fetch(`${supabaseConfig.url}/rest/v1/app_settings?key=eq.active_session&select=value`, {
-      headers: buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
-    })
+    supabaseConfig = getSupabaseServerConfig()
+  } catch {
+    return NextResponse.json({ error: 'Database service unavailable.' }, { status: 503 })
+  }
+
+  try {
+    const res = await fetch(
+      `${supabaseConfig.url}/rest/v1/app_settings?key=eq.active_session&select=value`,
+      { headers: buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey) }
+    )
 
     if (!res.ok) {
-      return NextResponse.json({ activeSession: 'AM' })
+      return NextResponse.json({ error: 'Failed to load active session.' }, { status: 502 })
     }
 
     const data = await res.json()
-    const activeSession = (Array.isArray(data) && data.length > 0 && data[0]?.value) ? data[0].value : 'AM'
+    const rawValue = Array.isArray(data) && data.length > 0 ? data[0]?.value : null
+    const activeSession = rawValue === 'PM' ? 'PM' : 'AM'
     return NextResponse.json({ success: true, activeSession })
   } catch (err) {
     console.error('Failed to get active session:', err)
-    return NextResponse.json({ activeSession: 'AM' })
+    return NextResponse.json({ error: 'Failed to load active session.' }, { status: 503 })
   }
 }
 
@@ -27,6 +35,27 @@ export async function GET() {
 export async function POST(request: Request) {
   if (!checkAdminAuth(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  let rawBody: unknown
+  try {
+    rawBody = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 })
+  }
+
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 })
+  }
+
+  const rawSession = (rawBody as Record<string, unknown>).session
+  if (typeof rawSession !== 'string') {
+    return NextResponse.json({ error: 'Invalid session. Must be AM or PM.' }, { status: 400 })
+  }
+
+  const session = rawSession.toUpperCase().trim()
+  if (session !== 'AM' && session !== 'PM') {
+    return NextResponse.json({ error: 'Invalid session. Must be AM or PM.' }, { status: 400 })
   }
 
   let supabaseConfig: { url: string; serviceRoleKey: string }
@@ -39,12 +68,6 @@ export async function POST(request: Request) {
   const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
 
   try {
-    const body = await request.json()
-    const session = String(body.session || '').toUpperCase().trim()
-    if (session !== 'AM' && session !== 'PM') {
-      return NextResponse.json({ error: 'Invalid session. Must be AM or PM.' }, { status: 400 })
-    }
-
     const res = await fetch(`${supabaseUrl}/rest/v1/app_settings?key=eq.active_session`, {
       method: 'PATCH',
       headers: {
