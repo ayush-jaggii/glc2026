@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
-export function middleware(request: NextRequest) {
-  const nonce = btoa(crypto.randomUUID())
+export function middleware(_request: NextRequest) {
   const isDev = process.env.NODE_ENV !== 'production'
 
   const cspDirectives = [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ''}`,
+    // Note: Next.js App Router static pages emit inline hydration scripts without per-request nonces.
+    // Using 'self' 'unsafe-inline' (without 'strict-dynamic') blocks arbitrary external script origins
+    // while keeping React hydration, WebGL canvases, and Vercel Analytics working cleanly.
+    `script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com${isDev ? " 'unsafe-eval'" : ''}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https://*.supabase.co https://www.youtube-nocookie.com",
+    "connect-src 'self' https://epkpjeuqfttwnptxnubt.supabase.co https://www.youtube-nocookie.com https://vitals.vercel-insights.com https://va.vercel-scripts.com",
     "frame-src 'self' https://www.youtube-nocookie.com https://maps.google.com https://www.google.com",
     "object-src 'none'",
     "base-uri 'self'",
@@ -20,16 +22,7 @@ export function middleware(request: NextRequest) {
     'upgrade-insecure-requests'
   ].join('; ')
 
-  const requestHeaders = new Headers(request.headers)
-  requestHeaders.set('x-nonce', nonce)
-  requestHeaders.set('Content-Security-Policy', cspDirectives)
-
-  const response = NextResponse.next({
-    request: {
-      headers: requestHeaders
-    }
-  })
-
+  const response = NextResponse.next()
   response.headers.set('Content-Security-Policy', cspDirectives)
   return response
 }
