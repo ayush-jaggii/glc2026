@@ -1,7 +1,17 @@
 import { NextResponse } from 'next/server'
+import QRCode from 'qrcode'
 import { allocateAuditoriumSeat, generateRegistrationId, AttendeeCategory } from '@/lib/seatAllocator'
 import { buildSupabaseServerHeaders, getSheetsWebhookConfig, getSupabaseServerConfig } from '@/lib/env'
 import { sanitizeForSpreadsheet, validateRegistrationPayload } from '@/lib/validation'
+
+interface StudentPassRow {
+  roll_number: string
+  full_name: string
+  qr_token: string
+  has_downloaded_pass?: boolean | null
+  download_count?: number | null
+  first_downloaded_at?: string | null
+}
 
 // In-memory debounce cache to prevent rapid double-clicks from creating duplicate rows
 const recentDelegateSubmissions = new Map<string, number>()
@@ -30,18 +40,6 @@ export async function POST(request: Request) {
 
   const input = validation.data
 
-  if (input.registrationType === 'student') {
-    // Security fix (C4): Existing student passes must not be returned to unauthenticated callers
-    // who only supply a guessable roll number.
-    return NextResponse.json(
-      {
-        error:
-          'Student pass retrieval requires identity verification. Please contact the PACE Helpdesk with your university ID card.'
-      },
-      { status: 403 }
-    )
-  }
-
   let supabaseConfig: { url: string; serviceRoleKey: string }
   try {
     supabaseConfig = getSupabaseServerConfig()
@@ -55,6 +53,85 @@ export async function POST(request: Request) {
   const supabaseHeaders = buildSupabaseServerHeaders(supabaseConfig.serviceRoleKey)
 
   try {
+    // ==========================================
+    // 1. STUDENT PASS RETRIEVAL ENGINE (SUPABASE, SERVICE ROLE)
+    // ==========================================
+    if (input.registrationType === 'student') {
+      const checkRes = await fetch(
+        `${supabaseConfig.url}/rest/v1/students?roll_number=eq.${encodeURIComponent(input.rollNumber)}&select=roll_number,full_name,qr_token,has_downloaded_pass,download_count,first_downloaded_at`,
+        {
+          headers: supabaseHeaders,
+          signal: AbortSignal.timeout(6000)
+        }
+      )
+
+      if (!checkRes.ok) {
+        console.error('Supabase student lookup failed with status:', checkRes.status)
+        return NextResponse.json(
+          { error: 'Unable to retrieve student pass right now. Please try again.' },
+          { status: 503 }
+        )
+      }
+
+      const existing = (await checkRes.json()) as StudentPassRow[]
+      const studentRecord = Array.isArray(existing) && existing.length > 0 ? existing[0] : null
+
+      if (!studentRecord) {
+        return NextResponse.json(
+          { error: 'Roll number not found, please check roll no or contact Nexora or the CE team' },
+          { status: 404 }
+        )
+      }
+
+      const nowIso = new Date().toISOString()
+      const firstDownloaded = studentRecord.first_downloaded_at || nowIso
+      const newDownloadCount = (studentRecord.download_count || 0) + 1
+
+      // Track pass download via service_role RPC (non-blocking)
+      try {
+        await fetch(`${supabaseConfig.url}/rest/v1/rpc/record_pass_download`, {
+          method: 'POST',
+          headers: supabaseHeaders,
+          body: JSON.stringify({ p_identifier: studentRecord.roll_number }),
+          signal: AbortSignal.timeout(4000)
+        })
+      } catch {
+        console.warn('Failed to update student download tracking')
+      }
+
+      const verificationUrl = `https://www.tapmiblrglc.in/verify?token=${encodeURIComponent(studentRecord.qr_token)}`
+      const qrDataUrl = await QRCode.toDataURL(verificationUrl, {
+        margin: 1,
+        width: 320,
+        color: {
+          dark: '#000000',
+          light: '#ffffff'
+        }
+      })
+
+      return NextResponse.json({
+        success: true,
+        message: 'Your official GLC 2026 student pass has been retrieved.',
+        registrationId: studentRecord.qr_token,
+        passDetails: {
+          regId: studentRecord.qr_token,
+          name: studentRecord.full_name,
+          category: 'Student Pass',
+          categoryKey: 'student',
+          affiliation: 'TAPMI Bengaluru, MAHE',
+          roleOrProgram: `Roll No: ${studentRecord.roll_number}`,
+          date: 'Saturday, 10 October 2026',
+          time: '09:00 AM IST',
+          venue: 'Dr. Ramdas M. Pai Auditorium',
+          campus: 'MAHE Bengaluru',
+          qrDataUrl,
+          submittedAt: firstDownloaded,
+          hasDownloadedBefore: Boolean(studentRecord.has_downloaded_pass),
+          downloadCount: newDownloadCount
+        }
+      })
+    }
+
     const resolvedCategory: AttendeeCategory = 'delegate'
     const registrationId = generateRegistrationId(resolvedCategory)
     const seatAllocation = allocateAuditoriumSeat(resolvedCategory, registrationId)
